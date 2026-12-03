@@ -7,6 +7,7 @@ import { icon, LOGO } from './icons.js';
 
 const kdbxweb = (K.default && K.default.Kdbx) ? K.default : K;
 const VERSION = __APP_VERSION__;
+const BRAND_EDITABLE = __BRAND_EDITABLE__; // versão travada: logomarca e créditos fixos
 const PV = kdbxweb.ProtectedValue;
 
 kdbxweb.CryptoEngine.setArgon2Impl(async (password, salt, memory, iterations, length, parallelism, type) => {
@@ -25,7 +26,7 @@ const DEF = {
 let S = load();
 function load() {
   let s = {}; try { s = JSON.parse(localStorage.getItem('dva.settings') || '{}'); } catch {}
-  return { ...DEF, ...s, gen: { ...DEF.gen, ...(s.gen || {}) }, brand: { ...DEF.brand, ...(s.brand || {}) }, cols: { ...DEF.cols, ...(s.cols || {}) }, bioAsked: s.bioAsked || {} };
+  return { ...DEF, ...s, gen: { ...DEF.gen, ...(s.gen || {}) }, brand: BRAND_EDITABLE ? { ...DEF.brand, ...(s.brand || {}) } : { ...DEF.brand }, cols: { ...DEF.cols, ...(s.cols || {}) }, bioAsked: s.bioAsked || {} };
 }
 function saveS() { localStorage.setItem('dva.settings', JSON.stringify(S)); }
 function applyTheme() { document.documentElement.dataset.theme = S.theme; document.title = S.brand.name + ' ' + VERSION; }
@@ -99,7 +100,7 @@ window.DVA_back = () => { const fn = backStack.pop(); if (fn) { fn(); return tru
 let file = null;          // arquivo atual
 let db = null;            // Kdbx aberto
 let loadedHash = null;    // hash do arquivo como lido/gravado por último
-const V = { group: null, query: '', entry: null, pane: 'list', editing: false, reveal: false, collapsed: new Set(), sel: new Set(), selMode: false };
+const V = { group: null, query: '', entry: null, pane: 'list', editing: false, reveal: false, collapsed: new Set(), sel: new Set(), selMode: false, lexp: new Set() };
 let saveState = 'ok', saveTimer = null, saving = null;
 let lastAct = Date.now(), hiddenAt = 0;
 
@@ -550,7 +551,7 @@ function renderGroups() {
     if (g === bin) return;
     const has = g.groups.some(c => c !== bin); const col = V.collapsed.has(g.uuid.id);
     h += `<button class="gitem ${V.group === g ? 'sel' : ''}" data-g="${g.uuid.id}" ${g !== root ? 'draggable="true"' : ''} style="padding-left:${10 + d * 16}px">
-      ${has ? `<span class="tw" data-tw="${g.uuid.id}">${icon(col ? 'chevron' : 'down')}</span>` : `<span class="tw"></span>`}${groupIcon(g)}<span class="gn">${esc(g.name)}</span><span class="cnt">${g.entries.length || ''}</span></button>`;
+      ${has ? `<span class="tw pm" data-tw="${g.uuid.id}" title="${col ? 'Expandir' : 'Recolher'}">${col ? '+' : '−'}</span>` : `<span class="tw"></span>`}${groupIcon(g)}<span class="gn">${esc(g.name)}</span><span class="cnt">${g.entries.length || ''}</span></button>`;
     if (!col) kids(g).forEach(c => walk(c, d + 1));
   };
   walk(root, 0);
@@ -559,6 +560,7 @@ function renderGroups() {
   el.innerHTML = h;
   el.querySelector('.gscroll').scrollTop = scroll;
   el.querySelectorAll('[data-tw]').forEach(t => t.onclick = (ev) => { ev.stopPropagation(); const id = t.dataset.tw; if (!id) return; V.collapsed.has(id) ? V.collapsed.delete(id) : V.collapsed.add(id); renderGroups(); });
+  bindDropTarget(el.querySelector('[data-all]'), () => db.getDefaultGroup());
   el.querySelector('[data-all]').onclick = () => { V.group = null; V.query = ''; V.sel.clear(); rerender(); setPane('list'); };
   el.querySelectorAll('[data-g]').forEach(b => {
     const g = b.dataset.g === (bin && bin.uuid.id) ? bin : findGroup(b.dataset.g);
@@ -587,7 +589,10 @@ function visibleEntries() {
       return terms.every(t => hay.includes(t));
     });
   }
-  return src.sort((a, b) => S.sort === 'mod' ? (b.times.lastModTime - a.times.lastModTime) : (!fld(a, 'Title') - !fld(b, 'Title')) || byName(fld(a, 'Title'), fld(b, 'Title')));
+  return sortEntries(src);
+}
+function sortEntries(src) {
+  return src.slice().sort((a, b) => S.sort === 'mod' ? (b.times.lastModTime - a.times.lastModTime) : (!fld(a, 'Title') - !fld(b, 'Title')) || byName(fld(a, 'Title'), fld(b, 'Title')));
 }
 function entryAvatar(e) {
   const u = customIconUrl(e.customIcon);
@@ -612,12 +617,23 @@ function renderList() {
       <button class="ibtn" id="sort" title="${S.sort === 'mod' ? 'Ordenado por alteração recente' : 'Ordenado por nome'}">${icon(S.sort === 'mod' ? 'clock' : 'sortAz')}</button>
     </div>
     <ul class="entries" id="entries"></ul>`;
-  const ul = $('#entries'); const list = visibleEntries(); lastList = list;
-  for (const e of [...V.sel]) if (!list.includes(e)) V.sel.delete(e);
+  const ul = $('#entries'); const top = visibleEntries();
+  const list = []; let html = '';
+  const entryRow = (e, d) => { const i = list.push(e) - 1;
+    html += `<li style="--d:${d}"><button class="eitem ${V.sel.has(e) ? 'msel' : ''} ${V.entry === e && V.sel.size < 2 ? 'sel' : ''}" data-i="${i}" draggable="true">${entryAvatar(e)}<span class="meta"><div class="t">${esc(fld(e, 'Title') || '(sem título)')}</div>${S.showUser ? `<div class="u">${esc(fld(e, 'UserName') || fld(e, 'URL') || ' ')}</div>` : ''}${(V.query || !g) && e.parentGroup ? `<div class="g">${esc(groupPath(e.parentGroup))}</div>` : ''}</span></button></li>`; };
+  const groupRow = (c, d) => {
+    const open = V.lexp.has(c.uuid.id); const sub = kids(c).filter(x => x !== bin);
+    const has = sub.length || c.entries.length;
+    html += `<li style="--d:${d}" class="grow-li"><button class="xp ${has ? '' : 'none'}" data-xp="${c.uuid.id}" title="${open ? 'Recolher' : 'Expandir aqui'}">${has ? (open ? '−' : '+') : ''}</button><button class="eitem" data-sg="${c.uuid.id}" draggable="true"><span class="avatar" style="background:var(--surface2);color:var(--accent-hi)">${groupIcon(c)}</span><span class="meta"><div class="t">${esc(c.name)}</div><div class="u">${c.entries.length} entrada(s)${c.groups.length ? ` · ${c.groups.length} pasta(s)` : ''}</div></span>${icon('chevron')}</button></li>`;
+    if (open) { sub.forEach(x => groupRow(x, d + 1)); sortEntries(c.entries).forEach(e => entryRow(e, d + 1)); }
+  };
   const subs = (!V.query && g) ? kids(g).filter(c => c !== bin) : [];
-  ul.innerHTML = subs.map(c => `<li><button class="eitem" data-sg="${c.uuid.id}" draggable="true"><span class="avatar" style="background:var(--surface2);color:var(--accent-hi)">${groupIcon(c)}</span><span class="meta"><div class="t">${esc(c.name)}</div><div class="u">${c.entries.length} entrada(s)${c.groups.length ? ` · ${c.groups.length} pasta(s)` : ''}</div></span>${icon('chevron')}</button></li>`).join('')
-    + list.map((e, i) => `<li><button class="eitem ${V.sel.has(e) ? 'msel' : ''} ${V.entry === e && V.sel.size < 2 ? 'sel' : ''}" data-i="${i}" draggable="true">${entryAvatar(e)}<span class="meta"><div class="t">${esc(fld(e, 'Title') || '(sem título)')}</div>${S.showUser ? `<div class="u">${esc(fld(e, 'UserName') || fld(e, 'URL') || ' ')}</div>` : ''}${(V.query || !g) && e.parentGroup ? `<div class="g">${esc(groupPath(e.parentGroup))}</div>` : ''}</span></button></li>`).join('');
-  if (!list.length && !subs.length) ul.innerHTML = `<div class="empty">${icon(V.query ? 'search' : 'key')}${V.query ? 'Nada encontrado.' : 'Nenhuma entrada aqui ainda.'}</div>`;
+  subs.forEach(c => groupRow(c, 0)); top.forEach(e => entryRow(e, 0));
+  lastList = list;
+  for (const e of [...V.sel]) if (!list.includes(e)) V.sel.delete(e);
+  ul.innerHTML = html;
+  if (!top.length && !subs.length) ul.innerHTML = `<div class="empty">${icon(V.query ? 'search' : 'key')}${V.query ? 'Nada encontrado.' : 'Nenhuma entrada aqui ainda.'}</div>`;
+  ul.querySelectorAll('[data-xp]').forEach(b => b.onclick = (ev) => { ev.stopPropagation(); const id = b.dataset.xp; V.lexp.has(id) ? V.lexp.delete(id) : V.lexp.add(id); renderList(); });
   ul.scrollTop = scroll;
   ul.querySelectorAll('[data-i]').forEach(b => {
     const i = +b.dataset.i, e = list[i];
@@ -647,7 +663,7 @@ function renderList() {
     b.addEventListener('dragstart', (ev) => startDrag(ev, { groups: [], entries: V.sel.has(e) ? [...V.sel] : [e] }));
   });
   ul.querySelectorAll('[data-sg]').forEach(b => {
-    const c = g.groups.find(x => x.uuid.id === b.dataset.sg);
+    const c = findGroup(b.dataset.sg);
     let lp, lpFired = false;
     b.addEventListener('touchstart', (ev) => { lpFired = false; const t = ev.touches[0]; lp = setTimeout(() => { lpFired = true; groupMenu(c, t.clientX, t.clientY); }, 550); }, { passive: true });
     ['touchend', 'touchmove', 'touchcancel'].forEach(x => b.addEventListener(x, () => clearTimeout(lp), { passive: true }));
@@ -670,6 +686,7 @@ function renderList() {
   if (searchFocused) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
   $('#sort').onclick = () => { S.sort = S.sort === 'mod' ? 'title' : 'mod'; saveS(); renderList(); toast(S.sort === 'mod' ? 'Ordenado por alteração recente' : 'Ordenado por nome', 'layers'); };
   $('#gUp') && ($('#gUp').onclick = goUp);
+  el.querySelectorAll('[data-cg]').forEach(b => bindDropTarget(b, () => b.dataset.cg ? findGroup(b.dataset.cg) : db.getDefaultGroup()));
   el.querySelectorAll('[data-cg]').forEach(b => b.onclick = () => { V.group = b.dataset.cg ? (findGroup(b.dataset.cg) || (bin && bin.uuid.id === b.dataset.cg ? bin : null)) : null; V.sel.clear(); V.query = ''; rerender(); });
   $('#gAdd') && ($('#gAdd').onclick = () => newGroup(g));
   $('#gMore') && ($('#gMore').onclick = (ev) => { const r = ev.currentTarget.getBoundingClientRect(); groupMenu(g, r.left, r.bottom + 4); });
@@ -1249,17 +1266,17 @@ function openSettings(tab = 'geral') {
       pg.innerHTML = `<div class="card">
         ${it('Tema', 'Escuro de alto contraste ou claro', sel('cTheme', S.theme, [['dark', 'Escuro'], ['light', 'Claro']]))}
         ${it('Mostrar usuário na lista', '', sw('cUser', S.showUser))}
-        <div class="it"><div class="grow"><div class="t">Logomarca</div><div class="d">Use uma imagem sua (PNG, JPG ou SVG)</div></div>
+        ${BRAND_EDITABLE ? `<div class="it"><div class="grow"><div class="t">Logomarca</div><div class="d">Use uma imagem sua (PNG, JPG ou SVG)</div></div>
           <div class="logo-pick"><div class="prev">${logoHtml()}</div><button class="btn sm" id="cLogo">Trocar</button>${S.brand.logo ? `<button class="btn sm ghost" id="cLogoX">Padrão</button>` : ''}</div></div>
         ${it('Nome do app', esc(S.brand.name), `<button class="btn sm" id="cBName">${icon('edit')} Editar</button>`)}
-        ${it('Frase da tela inicial', esc(S.brand.tagline), `<button class="btn sm" id="cTag">${icon('edit')} Editar</button>`)}
+        ${it('Frase da tela inicial', esc(S.brand.tagline), `<button class="btn sm" id="cTag">${icon('edit')} Editar</button>`)}` : ''}
       </div>`;
       $('#cTheme', pg).onchange = (e) => { S.theme = e.target.value; saveS(); applyTheme(); };
       $('#cUser', pg).onchange = (e) => { S.showUser = e.target.checked; saveS(); };
-      $('#cLogo', pg).onclick = () => pickLogo(() => { reopen('apar'); });
+      if (BRAND_EDITABLE) { $('#cLogo', pg).onclick = () => pickLogo(() => { reopen('apar'); });
       $('#cLogoX', pg) && ($('#cLogoX', pg).onclick = () => { S.brand.logo = null; saveS(); reopen('apar'); });
       $('#cBName', pg).onclick = async () => { const n = await promptBox('Nome do app', 'Use _ para destacar (ex.: DVA_Pass)', S.brand.name); if (n) { S.brand.name = n; saveS(); applyTheme(); reopen('apar'); } };
-      $('#cTag', pg).onclick = async () => { const n = await promptBox('Frase da tela inicial', 'Frase', S.brand.tagline); if (n) { S.brand.tagline = n; saveS(); page('apar'); } };
+      $('#cTag', pg).onclick = async () => { const n = await promptBox('Frase da tela inicial', 'Frase', S.brand.tagline); if (n) { S.brand.tagline = n; saveS(); page('apar'); } }; }
     }
     if (t === 'ajuda') {
       pg.innerHTML = `<div class="card help"><table>
@@ -1284,10 +1301,10 @@ function openSettings(tab = 'geral') {
         contato: <a href="mailto:${esc(b.contact)}">${esc(b.contact)}</a><br><br>
         <span class="small">${esc(b.place)}</span><br>
         <span class="small">Cofres KeePass KDBX 3.1 e 4 · criptografia AES-256 / ChaCha20 · Argon2</span><br><br>
-        <button class="btn sm" id="cEditAbout">${icon('edit')} Editar Sobre e logomarca</button>
+        ${BRAND_EDITABLE ? `<button class="btn sm" id="cEditAbout">${icon('edit')} Editar Sobre e logomarca</button>` : ''}
       </div></div>
-      <div class="card">${it('Restaurar configurações', 'Volta tema, logomarca e textos ao padrão. Não mexe nos cofres.', `<button class="btn sm danger" id="cReset">Restaurar</button>`)}</div>`;
-      $('#cEditAbout', pg).onclick = () => editAbout(() => page('sobre'));
+      <div class="card">${it('Restaurar configurações', (BRAND_EDITABLE ? 'Volta tema, logomarca e textos ao padrão.' : 'Volta o tema e as preferências ao padrão.') + ' Não mexe nos cofres.', `<button class="btn sm danger" id="cReset">Restaurar</button>`)}</div>`;
+      $('#cEditAbout', pg) && ($('#cEditAbout', pg).onclick = () => editAbout(() => page('sobre')));
       $('#cReset', pg).onclick = async () => { if (!await confirmBox('Restaurar configurações?', 'Os seus cofres e senhas não são afetados.', 'Restaurar', true)) return; S = { ...DEF, brand: { ...DEF.brand }, gen: { ...DEF.gen }, cols: { ...DEF.cols }, bioAsked: S.bioAsked }; saveS(); applyTheme(); reopen('sobre'); };
     }
   }
